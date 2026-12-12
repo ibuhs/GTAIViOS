@@ -1,0 +1,24 @@
+template_dir = "templates"
+
+[project]
+name = "gtaiv"
+sdk_version = "0.13.1"
+game_root = "input"
+
+[entrypoint]
+file_path = "input/default.xex"
+out_directory_path = "generated/default"
+# Keep guest registers in C++ locals where the compiler can hold them in host registers,
+# instead of loading and storing the context structure on every use.
+skip_msr = true
+ctr_as_local = true
+xer_as_local = true
+reserved_as_local = true
+cr_as_local = true
+non_argument_as_local = true
+
+# The adjustor thunk at 0x82177910 jumps over padding to the function at 0x82177920, which the
+# game also calls through a table. The analyzer merged the two, leaving the second unregistered.
+[functions]
+0x82177910 = { size = 8 }
+0x82177920 = { size = 0x18 }

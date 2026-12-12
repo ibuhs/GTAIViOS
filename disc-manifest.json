@@ -1,0 +1,13 @@
+{
+  "title": "Grand Theft Auto IV",
+  "title_id": "545407F2",
+  "version": "0.0.0.5",
+  "discs": {
+    "1": {
+      "media_id": "6AC07221",
+      "executables": {
+        "default.xex": "586f29cdf8c6c06115ec007d2aa3ee4f39c0c22a5a508209138a6df0efa0ac37"
+      }
+    }
+  }
+}

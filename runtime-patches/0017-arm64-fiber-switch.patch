@@ -1,0 +1,112 @@
+diff --git a/src/base/fiber_posix.cpp b/src/base/fiber_posix.cpp
+index 56268eb..5a15f9e 100644
+--- a/src/base/fiber_posix.cpp
++++ b/src/base/fiber_posix.cpp
+@@ -13,8 +13,58 @@
+ #endif
+ 
+ #include <cassert>
++#include <cstring>
+ #include <memory>
+ 
++// iOS has no working ucontext (getcontext fails there), so on Apple arm64 the switch is done
++// here: the registers a function call preserves go on the outgoing stack, and the stack
++// pointers are exchanged.
++#if defined(__APPLE__) && defined(__aarch64__)
++#define REX_FIBER_ARM64_SWITCH 1
++extern "C" void rex_fiber_switch(void** save_sp, void* load_sp);
++__asm__(R"(
++.text
++.globl _rex_fiber_switch
++.p2align 2
++_rex_fiber_switch:
++  sub sp, sp, #160
++  stp x19, x20, [sp, #0]
++  stp x21, x22, [sp, #16]
++  stp x23, x24, [sp, #32]
++  stp x25, x26, [sp, #48]
++  stp x27, x28, [sp, #64]
++  stp x29, x30, [sp, #80]
++  stp d8, d9, [sp, #96]
++  stp d10, d11, [sp, #112]
++  stp d12, d13, [sp, #128]
++  stp d14, d15, [sp, #144]
++  mov x9, sp
++  str x9, [x0]
++  mov sp, x1
++  ldp x19, x20, [sp, #0]
++  ldp x21, x22, [sp, #16]
++  ldp x23, x24, [sp, #32]
++  ldp x25, x26, [sp, #48]
++  ldp x27, x28, [sp, #64]
++  ldp x29, x30, [sp, #80]
++  ldp d8, d9, [sp, #96]
++  ldp d10, d11, [sp, #112]
++  ldp d12, d13, [sp, #128]
++  ldp d14, d15, [sp, #144]
++  add sp, sp, #160
++  ret
++)");
++namespace {
++constexpr size_t kSwitchFrameSize = 160;
++constexpr size_t kSwitchFrameReturnSlot = 88;
++// The saved stack pointer is kept in the otherwise unused ucontext storage.
++template <typename Context>
++void** SavedStackPointer(Context& context) {
++  return reinterpret_cast<void**>(&context);
++}
++}  // namespace
++#endif
++
+ namespace rex::platform {
+ 
+ namespace {
+@@ -27,9 +77,11 @@ Fiber* Fiber::GetCurrent() {
+ 
+ Fiber* Fiber::ConvertCurrentThread() {
+   auto f = std::make_unique<Fiber>();
++#if !REX_FIBER_ARM64_SWITCH
+   if (getcontext(&f->context_) == -1) {
+     return nullptr;
+   }
++#endif
+   f->is_thread_fiber_ = true;
+   g_current_fiber = f.get();
+   return f.release();
+@@ -41,6 +93,16 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
+   f->arg_ = arg;
+   f->stack_.resize(stack_size);
+ 
++#if REX_FIBER_ARM64_SWITCH
++  // The first switch to the fiber returns into the trampoline with an empty stack.
++  uintptr_t top = (reinterpret_cast<uintptr_t>(f->stack_.data()) + f->stack_.size()) & ~uintptr_t(15);
++  auto* frame = reinterpret_cast<u8*>(top - kSwitchFrameSize);
++  std::memset(frame, 0, kSwitchFrameSize);
++  void (*trampoline)() = &Fiber::Trampoline;
++  std::memcpy(frame + kSwitchFrameReturnSlot, &trampoline, sizeof(trampoline));
++  *SavedStackPointer(f->context_) = frame;
++  return f.release();
++#else
+   if (getcontext(&f->context_) == -1) {
+     return nullptr;
+   }
+@@ -49,6 +111,7 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
+   f->context_.uc_link = nullptr;
+   makecontext(&f->context_, &Fiber::Trampoline, 0);
+   return f.release();
++#endif
+ }
+ 
+ /*static*/ void Fiber::Trampoline() {
+@@ -59,7 +122,11 @@ Fiber* Fiber::Create(size_t stack_size, void (*entry)(void*), void* arg) {
+ void Fiber::SwitchTo(Fiber* target) {
+   Fiber* from = g_current_fiber;
+   g_current_fiber = target;
++#if REX_FIBER_ARM64_SWITCH
++  rex_fiber_switch(SavedStackPointer(from->context_), *SavedStackPointer(target->context_));
++#else
+   swapcontext(&from->context_, &target->context_);
++#endif
+ }
+ 
+ void Fiber::Destroy() {
